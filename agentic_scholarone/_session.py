@@ -1047,6 +1047,7 @@ class ScholarOneSession:
         "Invite Reviewers",
         "Assign Reviewers",
         "Reviewer Scoring",
+        "Make Recommendation",
         "Overdue Reviewer Response",
         "Overdue Reviewer Scores",
         "Manuscripts without Decisions",
@@ -1211,7 +1212,7 @@ class ScholarOneSession:
     def ae_dashboard(self) -> str:
         """Fetch the AE dashboard queues and return a formatted summary."""
         QUEUE_KEYS = {
-            "Select Reviewers", "Assign Reviewers",
+            "Select Reviewers", "Assign Reviewers", "Make Recommendation",
             "Manuscripts Awaiting Revision",
         }
 
@@ -1289,6 +1290,10 @@ class ScholarOneSession:
         if "Manuscripts Awaiting Revision" in link_map:
             awaiting = fetch_queue(link_map["Manuscripts Awaiting Revision"])
 
+        recommend: list[tuple[str, str, str]] = []
+        if "Make Recommendation" in link_map:
+            recommend = fetch_queue(link_map["Make Recommendation"])
+
         def reviewer_status_counts(ms_id: str) -> str:
             # Reset to a queue page before navigating so _nav_post works correctly.
             # POSTing from a manuscript details page with a different nav dict silently
@@ -1336,6 +1341,13 @@ class ScholarOneSession:
             total += len(awaiting)
             lines.append(f"┌─ Awaiting Author Revision ({len(awaiting)}) {'─'*50}")
             for ms_id, date, title in awaiting:
+                lines.append(f"│  {ms_id:30}  {date:12}  {title}")
+            lines.append("└" + "─" * 79)
+
+        if recommend:
+            total += len(recommend)
+            lines.append(f"┌─ Make Recommendation ({len(recommend)}) {'─'*53}")
+            for ms_id, date, title in recommend:
                 lines.append(f"│  {ms_id:30}  {date:12}  {title}")
             lines.append("└" + "─" * 79)
 
