@@ -84,3 +84,19 @@ def test_insert_paragraph_after_opening() -> None:
     body = "Dear Dr. Doe:<br /><br />We invite you.<br /><br />Regards"
     out = ScholarOneSession._insert_paragraph(body, "EXTRA")
     assert out == "Dear Dr. Doe:<br /><br />We invite you.<br /><br />EXTRA<br /><br />Regards"
+
+
+def test_insert_paragraph_at_top() -> None:
+    body = "Dear Dr. Doe:<br /><br />We invite you.<br /><br />Regards"
+    out = ScholarOneSession._insert_paragraph(body, "EXTRA", at="top")
+    assert out == "Dear Dr. Doe:<br /><br />EXTRA<br /><br />We invite you.<br /><br />Regards"
+
+
+def test_insert_paragraph_no_salutation_goes_first() -> None:
+    assert ScholarOneSession._insert_paragraph("Hello", "EXTRA", at="top") == "EXTRA<br /><br />Hello"
+
+
+def test_insert_paragraph_rejects_unknown_position() -> None:
+    import pytest
+    with pytest.raises(ValueError):
+        ScholarOneSession._insert_paragraph("Dear X:<br /><br />Hi", "EXTRA", at="bottom")

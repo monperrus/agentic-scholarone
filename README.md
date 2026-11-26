@@ -144,6 +144,7 @@ Subclass `ScholarOneSession` and override what you need. The defaults are generi
 | `state_dir` | `~/.local/state/agentic-scholarone` | a project directory |
 | `two_factor_code_providers()` | `[]` | read the code from a local mailbox |
 | `invitation_paragraph(candidate, **opts)` | `""` | a paragraph added to every invitation |
+| `invitation_paragraph_at` | `"after_opening"` (after the letter's first paragraph) | `"top"` (right after "Dear …:") |
 
 ```python
 from agentic_scholarone import ScholarOneSession, main

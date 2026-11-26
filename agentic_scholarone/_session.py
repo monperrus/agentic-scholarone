@@ -169,6 +169,8 @@ class ScholarOneSession:
     * ``state_dir`` — where the action log ``mc_actions.jsonl`` goes.
     * ``two_factor_code_providers()`` — extra automatic sources of the 2FA code.
     * ``invitation_paragraph()`` — a paragraph added to every reviewer invitation.
+    * ``invitation_paragraph_at`` — where it goes: ``"after_opening"`` (after the
+      letter's first paragraph) or ``"top"`` (right after the "Dear …:" line).
     """
 
     default_journal: str = ""
@@ -176,6 +178,7 @@ class ScholarOneSession:
     ms_id_pattern: str = r"[A-Z][A-Z0-9]+-\d{4}[-.\w]*"
     keyring_service: str = "agentic-scholarone"
     state_dir: str = STATE_DIR
+    invitation_paragraph_at: str = "after_opening"
 
     def __init__(self, journal: str | None = None):
         journal = journal or self.default_journal or os.environ.get("MC_JOURNAL", "")
@@ -2030,9 +2033,15 @@ class ScholarOneSession:
         return max(agreed - num("assigned_no_review_returned"), 0)
 
     @staticmethod
-    def _insert_paragraph(body: str, paragraph: str) -> str:
-        """Put `paragraph` after the first paragraph that follows "Dear …:" in an HTML letter."""
-        m = re.search(r"Dear [^<]*<br\s*/?>\s*<br\s*/?>.*?<br\s*/?>\s*<br\s*/?>", body, re.S)
+    def _insert_paragraph(body: str, paragraph: str, at: str = "after_opening") -> str:
+        """Put `paragraph` in an HTML letter: after the first paragraph that follows
+        "Dear …:" (`at="after_opening"`), or right after the "Dear …:" line (`at="top"`)."""
+        opening = r"Dear [^<]*<br\s*/?>\s*<br\s*/?>"
+        if at == "after_opening":
+            opening += r".*?<br\s*/?>\s*<br\s*/?>"
+        elif at != "top":
+            raise ValueError(f"invitation_paragraph_at must be 'top' or 'after_opening', not {at!r}")
+        m = re.search(opening, body, re.S)
         at = m.end() if m else 0
         return f"{body[:at]}{paragraph}<br /><br />{body[at:]}"
 
@@ -2055,7 +2064,7 @@ class ScholarOneSession:
             raise RuntimeError("Reviewer invitation email form was empty.")
 
         if paragraph:
-            items = [(k, self._insert_paragraph(v, paragraph) if k == "EMAIL_TEMPLATE_BODY" else v)
+            items = [(k, self._insert_paragraph(v, paragraph, self.invitation_paragraph_at) if k == "EMAIL_TEMPLATE_BODY" else v)
                      for k, v in items]
 
         override_values = {
@@ -2290,7 +2299,7 @@ class ScholarOneSession:
         return []
 
     def invitation_paragraph(self, candidate: dict[str, str], **opts: Any) -> str:
-        """A paragraph inserted after the opening of every invitation letter, or "".
+        """A paragraph inserted in every invitation letter (see `invitation_paragraph_at`), or "".
 
         Empty by default. `opts` are the extra keyword arguments given to
         `invite_by_email` / `invite_by_name`.
