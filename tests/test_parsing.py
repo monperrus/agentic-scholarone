@@ -100,3 +100,80 @@ def test_insert_paragraph_rejects_unknown_position() -> None:
     import pytest
     with pytest.raises(ValueError):
         ScholarOneSession._insert_paragraph("Dear X:<br /><br />Hi", "EXTRA", at="bottom")
+
+
+RECOMMENDATION_PAGE = """
+<html><body><form name="f">
+<input type="hidden" name="NEXT_PAGE" value="ASSOCIATE_EDITOR_MANUSCRIPT_DETAILS">
+<input type=text class="footer" size=2 name="NEW_TASK_NUMBER_ITERATIONS_42" value="0">
+<input type="radio" name="T42_XIK_TASK_REC_DEC_ID" value="xik_acc" class="trd-rec-selection"> Accept</td></tr>
+<input type="radio" name="T42_XIK_TASK_REC_DEC_ID" value="xik_rej" class="trd-rec-selection"> Reject</td></tr>
+<input type="radio" name="T42_XIK_TASK_REC_DEC_ID" value="xik_adm" class="trd-rec-selection"> Administrative Reject</td></tr>
+<input type=radio name="CUSTOM_FIELD_RESPONSE_ID7" value="70">&nbsp;Regular Paper
+<input type=radio name="CUSTOM_FIELD_RESPONSE_ID9" value="91"> Does not apply, no reviews submitted
+<textarea name="T42_REVIEWER_COMMENTS_TO_AUTHOR"></textarea>
+<input type="file" name="T42_FILE_TO_UPLOAD">
+<input type="hidden" name="T42_TASK_COMPLETED_FL" value="">
+<input type="hidden" name="XIK_PREACT" value="">
+<script>
+  document.forms[0].XIK_PREACT.value='xik_pre';
+</script>
+<script>function clear(){document.forms[0].XIK_PREACT.value='';}</script>
+</form></body></html>
+"""
+
+
+def test_recommendation_form(mc):
+    mc._update_page("https://example.org", RECOMMENDATION_PAGE)
+    form = mc.recommendation_form()
+    assert form["task"] == "42"
+    assert form["options"] == {"Accept": "xik_acc", "Reject": "xik_rej",
+                               "Administrative Reject": "xik_adm"}
+    assert form["questions"]["Regular Paper"] == ("CUSTOM_FIELD_RESPONSE_ID7", "70")
+
+
+def test_submit_recommendation_draft_and_final(mc, monkeypatch):
+    mc._update_page("https://example.org", RECOMMENDATION_PAGE)
+    posted: list[dict] = []
+    def fake_submit(url, items, referer):
+        posted.append(dict(items))
+        return type("R", (), {"url": url, "text": RECOMMENDATION_PAGE})()
+    monkeypatch.setattr(mc, "_multipart_submit", fake_submit)
+    mc.submit_recommendation("Reject", "Dear Authors", answers=("Regular Paper", "Does not apply"))
+    draft = posted[-1]
+    assert draft["T42_XIK_TASK_REC_DEC_ID"] == "xik_rej"  # exact label beats the prefix match
+    assert draft["CUSTOM_FIELD_RESPONSE_ID9"] == "91" and draft["CF_ID_DIRTY_FL_9"] == "Y"
+    assert draft["T42_TASK_COMPLETED_FL"] == ""
+    assert draft["NEXT_PAGE"] == "ASSOCIATE_EDITOR_MANUSCRIPT_DETAILS"
+    mc.submit_recommendation("Reject", "Dear Authors", final=True)
+    assert posted[-1]["T42_TASK_COMPLETED_FL"] == "Y"
+    with pytest.raises(ValueError):
+        mc.submit_recommendation("Minor", "x")
+
+
+def test_no_recommendation_form(mc):
+    mc._update_page("https://example.org", QUEUE_PAGE)
+    assert mc.recommendation_form()["task"] == ""
+    with pytest.raises(RuntimeError):
+        mc.set_reviews_required(0)
+
+
+def test_radio_label_stops_at_markup(mc):
+    page = RECOMMENDATION_PAGE.replace(
+        "> Reject</td></tr>", '> Minor Revision <TD CLASS="dataentry" WIDTH="1')
+    mc._update_page("https://example.org", page)
+    assert "Minor Revision" in mc.recommendation_form()["options"]
+
+
+def test_browser_form_items_keep_page_order(mc):
+    items = mc._browser_form_items(RECOMMENDATION_PAGE, {
+        "T42_XIK_TASK_REC_DEC_ID": "xik_rej", "T42_REVIEWER_COMMENTS_TO_AUTHOR": "Dear",
+        "EXTRA": "1"})
+    names = [n for n, _ in items]
+    assert ("T42_XIK_TASK_REC_DEC_ID", "xik_rej") in items
+    assert names.count("T42_XIK_TASK_REC_DEC_ID") == 1
+    assert names.index("T42_XIK_TASK_REC_DEC_ID") < names.index("T42_REVIEWER_COMMENTS_TO_AUTHOR")
+    assert ("T42_FILE_TO_UPLOAD", None) in items
+    assert names[-1] == "EXTRA"
+    assert "CUSTOM_FIELD_RESPONSE_ID7" not in names  # unchecked radio
+    assert ("XIK_PREACT", "xik_pre") in items  # set by a load-time script, not by clear()

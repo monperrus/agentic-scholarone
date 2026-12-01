@@ -23,17 +23,18 @@ import sys
 import re
 import json
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 try:
     import readline  # noqa: F401 – enables arrow-key history in REPL
 except ImportError:  # Windows
     pass
+import html as html_mod
 import textwrap
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
 from curl_cffi.requests import Session as CurlSession
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from tqdm import tqdm
 
 # ── constants ────────────────────────────────────────────────────────────────
@@ -2011,11 +2012,15 @@ class ScholarOneSession:
         initial = next((w[0] for w in rest if len(w.strip(".")) > 1), "")
         return f"{re.sub(r'[^a-z]', '', surname.lower())}|{initial.lower()}"
 
-    def _multipart_submit(self, url: str, items: list[tuple[str, str]], referer: str) -> object:
+    def _multipart_submit(self, url: str, items: Sequence[tuple[str, str | None]], referer: str) -> object:
+        """POST ``items`` as multipart; a ``None`` value is an empty file part."""
         from curl_cffi import CurlMime
         mp = CurlMime()
         for name, value in items:
-            mp.addpart(name=name, data=value.encode())
+            if value is None:
+                mp.addpart(name=name, filename="", content_type="application/octet-stream", data=b"")
+            else:
+                mp.addpart(name=name, data=value.encode())
         r = self.session.post(
             url,
             multipart=mp,
@@ -2839,6 +2844,206 @@ class ScholarOneSession:
         print(f"[reviews] {len(reviews)} review(s) saved → {out_path}")
         self.log_action("download_reviews", ms_id=ms_label, path=out_path, reviews=len(reviews))
         return out_path
+
+    # ------------------------------------------------------------------
+    # Recommendation (AE) — the way to a desk reject
+    # ------------------------------------------------------------------
+
+    _REVIEWS_REQUIRED_RE = re.compile(r'name="?(NEW_TASK_NUMBER_ITERATIONS_\d+)"?\s+value="?(\d*)')
+    _REVIEWS_REQUIRED_SAVE_RE = re.compile(
+        r"setField\('XIK_ACTING_ON_DOCUMENT_TASK_ID',\s*'([^']+)'\);\s*"
+        r"setField\('XIK_CURRENT_DOCUMENT_TASK_ID',\s*'([^']+)'\);\s*"
+        r"setDataAndNextPage\('XIK_TAGACT',\s*'([^']+)',\s*'ASSOCIATE_EDITOR_MANUSCRIPT_DETAILS'\);"
+        r"\"?>\s*<img[^>]*name=\"?CHANGE_NO_REVIEWERS1"
+    )
+
+    @staticmethod
+    def _browser_form_items(
+        html: str, overrides: dict[str, str] | None = None
+    ) -> list[tuple[str, str | None]]:
+        """The (name, value) pairs a browser submits for the page's first form.
+
+        In page order, as the browser sends them (ScholarOne's task forms are
+        ignored otherwise): radios and checkboxes only when checked, a file
+        input as ``(name, None)`` (an empty file part), no buttons.
+        ``overrides`` are the user's edits: a field takes the given value in
+        place, a radio group the option with that value; names not on the page
+        go at the end.
+        """
+        form = BeautifulSoup(html, "html.parser").find("form")
+        if not isinstance(form, Tag):
+            return []
+        items: list[tuple[str, str | None]] = []
+        # Inline scripts made only of `document.forms[0].X.value='…';` run at
+        # page load; the browser posts their values. XIK_PREACT, set that way,
+        # is what makes the server save a task form.
+        on_load = r"document\.forms\[0\]\.(\w+)\.value\s*=\s*'([^']*)'\s*;?"
+        loaded: dict[str, str] = {}
+        for script in BeautifulSoup(html, "html.parser").find_all("script", src=False):
+            body = script.get_text().strip()
+            if body and re.fullmatch(rf"(?:\s*{on_load})+", body):
+                loaded.update(re.findall(on_load, body))
+        overrides = {**loaded, **(overrides or {})}
+        placed: set[str] = set()
+        for el in form.find_all(["input", "textarea", "select"]):
+            name = str(el.get("name") or "")
+            if not name:
+                continue
+            given = overrides.get(name)
+            if el.name == "textarea":
+                value: str | None = el.get_text()
+            elif el.name == "select":
+                opt = el.find("option", selected=True) or el.find("option")
+                value = str(opt.get("value", "")) if isinstance(opt, Tag) else ""
+            else:
+                kind = str(el.get("type") or "text").lower()
+                if kind in ("submit", "image", "button", "reset"):
+                    continue
+                value = None if kind == "file" else str(el.get("value", ""))
+                if kind in ("radio", "checkbox"):
+                    on = value == given if name in overrides else el.has_attr("checked")
+                    if not on:
+                        continue
+                    given = None
+            if given is not None and name not in placed:
+                value = given  # a repeated field keeps its own later values
+            placed.add(name)
+            items.append((name, value))
+        items += [(k, v) for k, v in overrides.items() if k not in placed]
+        return items
+
+    def navigate_to_task(self, ms_id: str, queue: str = "Make Recommendation") -> bool:
+        """Open ``ms_id`` through its row in ``queue``, as the row's Take Action does.
+
+        A task form (the recommendation) saves only when its page was opened
+        this way. Returns False when the manuscript is not in that queue.
+        """
+        link_map, source_url = self._get_dashboard_link_map()
+        href = link_map.get(queue)
+        if not href:
+            return False
+        queue_url = f"{BASE_URL}/{href}"
+        r = self.session.get(queue_url, headers={"Referer": source_url})
+        r.raise_for_status()
+        self._update_page(queue_url, r.text)
+        nav = self._find_ms_nav_data(ms_id, self.current_html)
+        return bool(nav) and self._nav_post(nav, self.current_url)
+
+    def set_reviews_required(self, count: int) -> None:
+        """Set "# reviews required to make decision" on the current manuscript page.
+
+        Setting it to 0 on a paper in Select Reviewers ends that task and opens
+        the AE's Make Recommendation task: the way to reject without review.
+        Navigate first (``navigate_to_reviewer_tab``).
+        """
+        html = self.current_html
+        field_m = self._REVIEWS_REQUIRED_RE.search(html)
+        save_m = self._REVIEWS_REQUIRED_SAVE_RE.search(html)
+        if not field_m or not save_m:
+            raise RuntimeError("no '# reviews required' field on the current page")
+        self._post_manuscript_details({
+            field_m.group(1): str(count),
+            "XIK_ACTING_ON_DOCUMENT_TASK_ID": save_m.group(1),
+            "XIK_CURRENT_DOCUMENT_TASK_ID": save_m.group(2),
+            "XIK_TAGACT": save_m.group(3),
+        })
+
+    @staticmethod
+    def _radio_label(html: str, end: int) -> str:
+        """Visible text right after a radio input ending at ``end``."""
+        segment = re.split(r"<input", html[end:end + 400], maxsplit=1, flags=re.I)[0]
+        segment = re.sub(r"<[^>]*$", "", segment)  # a tag cut by the window
+        for piece in re.split(r"<[^>]*>", segment):  # first text node
+            text = re.sub(r"\s+", " ", html_mod.unescape(piece)).strip()
+            if text:
+                return text
+        return ""
+
+    def recommendation_form(self) -> dict[str, Any]:
+        """Parse the Make Recommendation form on the current page.
+
+        Returns ``{"task": "<task id>", "options": {label: value},
+        "questions": {option label: (field name, value)}}``: ``options`` are the
+        recommendations (Accept, Reject, …), ``questions`` the answers of the
+        form's other radio questions (paper type, review assessment). Empty
+        ``task`` when the page holds no recommendation form.
+        """
+        html = self.current_html
+        task_m = re.search(r'name="?T(\d+)_XIK_TASK_REC_DEC_ID', html)
+        if not task_m:
+            return {"task": "", "options": {}, "questions": {}}
+        options: dict[str, str] = {}
+        questions: dict[str, tuple[str, str]] = {}
+        for m in re.finditer(r"<input[^>]*type=\"?radio\"?[^>]*>", html, re.I):
+            tag = m.group(0)
+            name_m = re.search(r'name="?([^" >]+)', tag)
+            value_m = re.search(r'value="?([^" >]+)', tag)
+            if not name_m or not value_m:
+                continue
+            label = self._radio_label(html, m.end())
+            if name_m.group(1) == f"T{task_m.group(1)}_XIK_TASK_REC_DEC_ID":
+                options[label] = value_m.group(1)
+            elif name_m.group(1).startswith("CUSTOM_FIELD_RESPONSE_ID"):
+                questions[label] = (name_m.group(1), value_m.group(1))
+        return {"task": task_m.group(1), "options": options, "questions": questions}
+
+    def submit_recommendation(
+        self,
+        recommendation: str,
+        comments_to_author: str,
+        comments_to_editor: str = "",
+        answers: tuple[str, ...] = (),
+        *,
+        final: bool = False,
+    ) -> None:
+        """Fill the Make Recommendation form on the current page.
+
+        Open the page with ``navigate_to_task`` first: on a page reached any
+        other way the server silently stores nothing.
+
+        ``recommendation`` and each of ``answers`` are option labels as
+        ``recommendation_form()`` gives them, matched on their start (e.g.
+        ``"Reject"``, ``"Regular Paper"``). With ``final=False`` (the default)
+        the form is only saved as a draft; ``final=True`` submits it, which
+        sends the recommendation to the editor: outward-facing.
+        """
+        form = self.recommendation_form()
+        task = form["task"]
+        if not task:
+            raise RuntimeError("no recommendation form on the current page")
+
+        def pick(label: str, choices: dict[str, Any]) -> Any:
+            hits = [k for k in choices if k == label] or [k for k in choices if k.startswith(label)]
+            if len(hits) != 1:
+                raise ValueError(f"{label!r} matches {hits or 'nothing'} among {list(choices)}")
+            return choices[hits[0]]
+
+        extra: dict[str, str] = {
+            f"T{task}_XIK_TASK_REC_DEC_ID": pick(recommendation, form["options"]),
+            f"T{task}_REVIEWER_COMMENTS_TO_AUTHOR": comments_to_author,
+            f"T{task}_REVIEWER_COMMENTS_TO_EDITOR": comments_to_editor,
+        }
+        for answer in answers:
+            name, value = pick(answer, form["questions"])
+            extra[name] = value
+            extra[f"CF_ID_DIRTY_FL_{name.removeprefix('CUSTOM_FIELD_RESPONSE_ID')}"] = "Y"
+        if final:
+            # What the page's Submit handler sets for a recommendation.
+            extra.update({
+                f"T{task}_TASK_COMPLETED_FL": "Y",
+                f"T{task}_TASK_SEND_FOR_APPROVAL_FL": "N",
+                f"T{task}_CREATE_DRAFT_EMAIL_FL": "N",
+            })
+        # Post exactly what a browser posts (field order, empty file part):
+        # anything else is answered normally and saved nowhere. Save as Draft posts to the AE
+        # details page, Submit to the role-less MANUSCRIPT_DETAILS.
+        extra.update({"PAGE_LOADED_FLAG": "Y",
+                      "NEXT_PAGE": "MANUSCRIPT_DETAILS" if final else "ASSOCIATE_EDITOR_MANUSCRIPT_DETAILS"})
+        items = self._browser_form_items(self.current_html, extra)
+        r: Any = self._multipart_submit(self.journal_url, items, self.current_url)
+        self._update_page(r.url, r.text)
+        self.log_action("submit_recommendation" if final else "draft_recommendation",
+                        recommendation=recommendation)
 
     def current_decision_letters(self) -> list[dict[str, str]]:
         """Return decision-letter popup text from the current manuscript page.

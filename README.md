@@ -106,6 +106,20 @@ print(result.ok, result.status, result.message)  # result.ambiguous lists severa
 
 A row reading `Selected` was added but never mailed; `mc.send_pending_invitation(name)` sends it.
 
+Recommendation, e.g. a reject without review:
+
+```python
+mc.navigate_to_reviewer_tab("ABC-2026-04-0342")
+mc.set_reviews_required(0)                       # ends Select Reviewers, opens Make Recommendation
+mc.navigate_to_task("ABC-2026-04-0342")          # through the queue row: the form saves only then
+print(mc.recommendation_form()["options"])       # {"Accept": …, "Reject": …, …}
+mc.submit_recommendation("Reject", letter, answers=("Regular Paper",))   # saved as a draft
+mc.submit_recommendation("Reject", letter, final=True)   # outward-facing: goes to the editor
+```
+
+Read the draft back (reopen with `navigate_to_task`) before `final=True`: the server answers
+a form it did not store with an ordinary page.
+
 Every state-changing action is appended to `mc_actions.jsonl` in the state directory
 (`MC_STATE_DIR`, default `~/.local/state/agentic-scholarone`); `mc.worklog.entries()` reads it back.
 
