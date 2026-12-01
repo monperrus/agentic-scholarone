@@ -61,7 +61,7 @@ mail arrives), then an interactive prompt.
 from agentic_scholarone import ScholarOneSession
 
 mc = ScholarOneSession.from_credentials()      # resumes saved cookies, else logs in
-print(mc.ae_dashboard())                       # papers needing reviewers, awaiting revision
+print(mc.ae_dashboard())                       # papers needing reviewers, awaiting reviews or revision
 
 # every queue you can see
 link_map, src = mc._get_dashboard_link_map()

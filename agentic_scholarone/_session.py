@@ -1214,7 +1214,11 @@ class ScholarOneSession:
         return papers
 
     def ae_dashboard(self) -> str:
-        """Fetch the AE dashboard queues and return a formatted summary."""
+        """Fetch the AE dashboard queues and return a formatted summary.
+
+        Sections: Need Reviewers, Awaiting Reviews (reviewers writing, overdue
+        first), Awaiting Author Revision, Make Recommendation.
+        """
         QUEUE_KEYS = {
             "Select Reviewers", "Assign Reviewers", "Make Recommendation",
             "Manuscripts Awaiting Revision",
@@ -1298,6 +1302,18 @@ class ScholarOneSession:
         if "Make Recommendation" in link_map:
             recommend = fetch_queue(link_map["Make Recommendation"])
 
+        # Papers whose reviewers are writing: the queue row carries the counts
+        # and the due date, no navigation needed.
+        scoring: dict[str, dict] = {}
+        for key in ("Overdue Reviewer Scores", "Reviewer Scoring"):
+            if key in link_map:
+                url = f"https://mc.manuscriptcentral.com/{link_map[key]}"
+                r3 = self.session.get(url, headers={"Referer": self.journal_url})
+                r3.raise_for_status()
+                for paper in self._parse_queue_papers(r3.text):
+                    if paper["ms_id"] not in merged and paper["ms_id"] not in scoring:
+                        scoring[paper["ms_id"]] = paper
+
         def reviewer_status_counts(ms_id: str) -> str:
             # Reset to a queue page before navigating so _nav_post works correctly.
             # POSTing from a manuscript details page with a different nav dict silently
@@ -1346,6 +1362,15 @@ class ScholarOneSession:
             lines.append(f"┌─ Awaiting Author Revision ({len(awaiting)}) {'─'*50}")
             for ms_id, date, title in awaiting:
                 lines.append(f"│  {ms_id:30}  {date:12}  {title}")
+            lines.append("└" + "─" * 79)
+
+        if scoring:
+            total += len(scoring)
+            lines.append(f"┌─ Awaiting Reviews ({len(scoring)}) {'─'*56}")
+            for ms_id, paper in sorted(scoring.items()):
+                detail = "; ".join(x for x in (paper.get("counts", ""), paper.get("stage", "")) if x)
+                rev = f"  [{detail}]" if detail else ""
+                lines.append(f"│  {ms_id:30}  {paper.get('date', ''):12}  {clean_title(paper.get('title', ''))}{rev}")
             lines.append("└" + "─" * 79)
 
         if recommend:

@@ -177,3 +177,29 @@ def test_browser_form_items_keep_page_order(mc):
     assert names[-1] == "EXTRA"
     assert "CUSTOM_FIELD_RESPONSE_ID7" not in names  # unchecked radio
     assert ("XIK_PREACT", "xik_pre") in items  # set by a load-time script, not by clear()
+
+
+SCORING_PAGE = """
+<html><body><form name="f"><input type="hidden" name="NEXT_PAGE" value="X"></form>
+<table>
+<tr><td>ABC-2026-01-0001</td><td>Some Paper [ View Submission ]</td><td>11-Jan-2026</td>
+    <td>3 invited; 3 agreed; 6 declined; 2 returned
+        <span class="pagecontents">Awaiting Reviewer Scores (Due 02-Oct-2026) 60 days overdue</span></td></tr>
+</table></body></html>
+"""
+
+
+def test_ae_dashboard_lists_papers_awaiting_reviews(mc, monkeypatch):
+    mc._update_page("https://example.org", (
+        '<a href="abc-cs?PARAMS=xik_s">Reviewer Scoring</a>'
+        '<a href="abc-cs?PARAMS=xik_m">Manuscripts Awaiting Revision</a>'))
+    pages = {"xik_s": SCORING_PAGE, "xik_m": "<html></html>"}
+
+    def fake_get(url, **_):
+        return type("R", (), {"text": pages[url.rsplit("=", 1)[1]],
+                              "raise_for_status": lambda self: None})()
+    monkeypatch.setattr(mc.session, "get", fake_get)
+    out = mc.ae_dashboard()
+    assert "Awaiting Reviews (1)" in out
+    assert "ABC-2026-01-0001" in out and "60 days overdue" in out
+    assert "1 papers" in out
