@@ -309,3 +309,10 @@ def test_edit_manuscript_note_opens_the_row_popup(mc, monkeypatch):
     assert posted[0]["MANUSCRIPT_NOTE"] == "Send to the previous AE."
     with pytest.raises(RuntimeError):
         mc.edit_manuscript_note("Missing", "x")
+
+
+def test_reviews_required(mc):
+    mc._update_page("https://example.org", RECOMMENDATION_PAGE)
+    assert mc.reviews_required() == 0
+    mc._update_page("https://example.org", QUEUE_PAGE)
+    assert mc.reviews_required() is None

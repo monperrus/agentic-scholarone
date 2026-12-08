@@ -2959,7 +2959,8 @@ class ScholarOneSession:
 
         Setting it to 0 on a paper in Select Reviewers ends that task and opens
         the AE's Make Recommendation task: the way to reject without review.
-        Navigate first (``navigate_to_reviewer_tab``).
+        Navigate first (``navigate_to_reviewer_tab``). Raises when the page
+        reloaded after the save does not show ``count``.
         """
         html = self.current_html
         field_m = self._REVIEWS_REQUIRED_RE.search(html)
@@ -2972,6 +2973,14 @@ class ScholarOneSession:
             "XIK_CURRENT_DOCUMENT_TASK_ID": save_m.group(2),
             "XIK_TAGACT": save_m.group(3),
         })
+        now = self.reviews_required()
+        if now is not None and now != count:
+            raise RuntimeError(f"'# reviews required' reads {now} after saving {count}")
+
+    def reviews_required(self) -> int | None:
+        """"# reviews required to make decision" on the current page; None when absent or blank."""
+        m = self._REVIEWS_REQUIRED_RE.search(self.current_html)
+        return int(m.group(2)) if m and m.group(2).isdigit() else None
 
     @staticmethod
     def _radio_label(html: str, end: int) -> str:

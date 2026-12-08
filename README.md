@@ -119,7 +119,7 @@ Recommendation, e.g. a reject without review:
 
 ```python
 mc.navigate_to_reviewer_tab("ABC-2026-04-0342")
-mc.set_reviews_required(0)                       # ends Select Reviewers, opens Make Recommendation
+mc.set_reviews_required(0)                       # ends Select Reviewers, opens Make Recommendation; raises unless saved
 mc.navigate_to_task("ABC-2026-04-0342")          # through the queue row: the form saves only then
 print(mc.recommendation_form()["options"])       # {"Accept": …, "Reject": …, …}
 mc.submit_recommendation("Reject", letter, answers=("Regular Paper",))   # saved as a draft
