@@ -3118,19 +3118,46 @@ class ScholarOneSession:
         part of a read. Raises when the page has no Add-a-Note link or the
         note does not show up in the Notes table afterwards.
         """
-        if not title.strip():
-            raise ValueError("a note needs a title")
         m = self._NOTE_POPUP_RE.search(self.current_html)
         if not m:
             raise RuntimeError("No 'Add a Note' link on the current page: navigate to a manuscript first.")
+        self._save_note_popup(m.group(1), title, text, "add_manuscript_note")
+
+    def edit_manuscript_note(self, title: str, text: str, new_title: str = "") -> None:
+        """Replace the text (and, with ``new_title``, the title) of the note titled ``title``.
+
+        Navigate to the manuscript first. Writes to the journal, like
+        :meth:`add_manuscript_note`. Raises when no note has that title.
+        """
+        popup = ""
+        soup = BeautifulSoup(self.current_html, "html.parser")
+        for tr in soup.find_all("tr"):
+            tds = tr.find_all("td", recursive=False)
+            if not tds or tds[0].get_text(" ", strip=True) != title:
+                continue
+            for a in tr.find_all("a"):
+                img = a.find("img")
+                if isinstance(img, Tag) and "edit" in str(img.get("src", "")).lower():
+                    popup = self._popup_url_from_js(str(a.get("href", "")))
+            if popup:
+                break
+        if not popup:
+            raise RuntimeError(f"No note titled {title!r} on the current page.")
+        self._save_note_popup(popup, new_title or title, text, "edit_manuscript_note")
+
+    def _save_note_popup(self, popup: str, title: str, text: str, action: str) -> None:
+        """Open a note popup (Add or Edit), fill title and text, Save, verify on reload."""
+        if not title.strip():
+            raise ValueError("a note needs a title")
         details_url, details_html = self.current_url, self.current_html
-        popup_url = urljoin(BASE_URL + "/", m.group(1))
+        popup_url = urljoin(BASE_URL + "/", popup)
         r = self.session.get(popup_url, headers={"Referer": details_url})
         r.raise_for_status()
         if "MANUSCRIPT_NOTE_TITLE" not in r.text:
             raise RuntimeError("The note popup has no title field.")
         # Save runs `JUST_SAVED_FL='Y'; setDataAndNextPage('XIK_TAGACT', <token>,
         # 'MANUSCRIPT_NOTE_POPUP')`; the token is already the hidden XIK_TAGACT.
+        # An Edit popup also carries XIK_MANUSCRIPT_NOTE_ID and the old values.
         items = self._browser_form_items(r.text, {
             "MANUSCRIPT_NOTE_TITLE": title,
             "MANUSCRIPT_NOTE": text,
@@ -3139,12 +3166,12 @@ class ScholarOneSession:
             "PAGE_LOADED_FLAG": "Y",
         })
         self._multipart_submit(self.journal_url, items, popup_url)
-        self.log_action("add_manuscript_note", title=title)
-        # The details page lists the new note only once reloaded.
+        self.log_action(action, title=title)
+        # The details page lists the note only once reloaded.
         self._update_page(details_url, details_html)
         self._post_manuscript_details({})
-        if not any(n["title"] == title for n in self.manuscript_notes()):
-            raise RuntimeError(f"Note {title!r} not found in the Notes table after saving.")
+        if not any(n["title"] == title and n["text"] == text.strip() for n in self.manuscript_notes()):
+            raise RuntimeError(f"Note {title!r} not found with its text in the Notes table after saving.")
 
     def current_decision_letters(self) -> list[dict[str, str]]:
         """Return decision-letter popup text from the current manuscript page.

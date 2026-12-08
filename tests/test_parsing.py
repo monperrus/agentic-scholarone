@@ -212,7 +212,7 @@ DETAILS_WITH_NOTES = """
 <table><tr>
   <td class="newsecondary"><p>Note Title</p></td><td><p>Updated By</p></td><td><p>Updated On</p></td><td><p>Edit</p></td>
 </tr><tr>
-  <td><p><a title="Routing:&nbsp; Send to the previous AE." href="#">Routing</a>&nbsp;</p></td><td><p>Ada Editor</p></td><td><p>08-Dec-2026</p></td><td><a href="#">edit</a></td>
+  <td><p><a title="Routing:&nbsp; Send to the previous AE." href="#">Routing</a>&nbsp;</p></td><td><p>Ada Editor</p></td><td><p>08-Dec-2026</p></td><td><a href="javascript:popWindow('abc-cs?PARAMS=xik_edit','note_details', 650,500);"><IMG SRC="/images/en_US/icons/edit.gif"></a></td>
 </tr></table>
 </form></body></html>
 """
@@ -263,5 +263,21 @@ def test_add_manuscript_note_needs_a_manuscript(mc):
     mc._update_page("https://example.org", QUEUE_PAGE)
     with pytest.raises(RuntimeError):
         mc.add_manuscript_note("t", "x")
-    with pytest.raises(ValueError):
+    mc._update_page("https://example.org", DETAILS_WITH_NOTES)
+    with pytest.raises(ValueError):  # before any request
         mc.add_manuscript_note(" ", "x")
+
+
+def test_edit_manuscript_note_opens_the_row_popup(mc, monkeypatch):
+    mc._update_page("https://example.org", DETAILS_WITH_NOTES)
+    got: list[str] = []
+    monkeypatch.setattr(mc.session, "get", lambda url, **kw: got.append(url) or type(
+        "R", (), {"text": NOTE_POPUP, "raise_for_status": lambda self: None})())
+    posted: list[dict] = []
+    monkeypatch.setattr(mc, "_multipart_submit", lambda url, items, ref: posted.append(dict(items)))
+    monkeypatch.setattr(mc, "_post_manuscript_details", lambda extra: None)
+    mc.edit_manuscript_note("Routing", "Send to the previous AE.")
+    assert got[0].endswith("abc-cs?PARAMS=xik_edit")
+    assert posted[0]["MANUSCRIPT_NOTE"] == "Send to the previous AE."
+    with pytest.raises(RuntimeError):
+        mc.edit_manuscript_note("Missing", "x")

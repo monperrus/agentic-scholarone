@@ -92,6 +92,7 @@ Internal notes (seen by the editorial office only, never by authors or reviewers
 mc.navigate_to_any_manuscript("ABC-2026-04-0342")
 mc.manuscript_notes()                          # [{title, text, updated_by, updated_on}]
 mc.add_manuscript_note("Routing", "Resubmission: route to the previous AE.")   # writes to the journal
+mc.edit_manuscript_note("Routing", "Resubmission: routed to the previous AE.")  # by title; new_title= renames
 ```
 
 Reviewers:
