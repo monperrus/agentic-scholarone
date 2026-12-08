@@ -86,6 +86,14 @@ letters = mc.current_decision_letters()        # [{label, text}]
 mc.download_reviews_txt("ABC-2026-04-0342")    # all reviews in one text file, headed by verdicts
 ```
 
+Internal notes (seen by the editorial office only, never by authors or reviewers):
+
+```python
+mc.navigate_to_any_manuscript("ABC-2026-04-0342")
+mc.manuscript_notes()                          # [{title, text, updated_by, updated_on}]
+mc.add_manuscript_note("Routing", "Resubmission: route to the previous AE.")   # writes to the journal
+```
+
 Reviewers:
 
 ```python
@@ -142,6 +150,8 @@ invite <ms_id> <email|name>  search by email or "First Last" and send invitation
 abstract <ms_id>             show abstract for any accessible manuscript
 download <ms_id>             download proof PDF for any accessible manuscript
 reviews <ms_id>              download all reviews of a manuscript to one txt file
+notes <ms_id>                show the internal notes of a manuscript
+note <ms_id> <title> | <text>  add an internal note (editorial office only)
 log [n|ms_id]                show the last n logged state-changing actions
 login                        (re)authenticate
 ```

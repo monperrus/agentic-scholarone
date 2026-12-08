@@ -203,3 +203,65 @@ def test_ae_dashboard_lists_papers_awaiting_reviews(mc, monkeypatch):
     assert "Awaiting Reviews (1)" in out
     assert "ABC-2026-01-0001" in out and "60 days overdue" in out
     assert "1 papers" in out
+
+
+DETAILS_WITH_NOTES = """
+<html><body><form name="f">
+<input type="hidden" name="NEXT_PAGE" value="ASSOCIATE_EDITOR_MANUSCRIPT_DETAILS">
+<a href="javascript:popWindow('abc-cs?PARAMS=xik_icon','note_details', 650,500);"><IMG title="Add A Note" SRC="/images/en_US/icons/notes_add.gif"></A>
+<table><tr>
+  <td class="newsecondary"><p>Note Title</p></td><td><p>Updated By</p></td><td><p>Updated On</p></td><td><p>Edit</p></td>
+</tr><tr>
+  <td><p><a title="Routing:&nbsp; Send to the previous AE." href="#">Routing</a>&nbsp;</p></td><td><p>Ada Editor</p></td><td><p>08-Dec-2026</p></td><td><a href="#">edit</a></td>
+</tr></table>
+</form></body></html>
+"""
+
+NOTE_POPUP = """
+<html><body><form name="default_form" enctype="multipart/form-data">
+<input type="hidden" name="NEXT_PAGE" value="">
+<input type="hidden" name="PAGE_LOADED_FLAG" value="">
+<input type="hidden" name="XIK_TAGACT" value="xik_save">
+<input type="hidden" name="JUST_SAVED_FL" value="N">
+<input type="text" name="MANUSCRIPT_NOTE_TITLE" value="">
+<input type="file" name="FILE_TO_UPLOAD" value="Browse...">
+<textarea name="MANUSCRIPT_NOTE"></textarea>
+</form></body></html>
+"""
+
+
+def test_manuscript_notes(mc):
+    mc._update_page("https://example.org", DETAILS_WITH_NOTES)
+    assert mc.manuscript_notes() == [
+        {"title": "Routing", "text": "Send to the previous AE.",
+         "updated_by": "Ada Editor", "updated_on": "08-Dec-2026"}]
+    mc._update_page("https://example.org", QUEUE_PAGE)
+    assert mc.manuscript_notes() == []
+
+
+def test_add_manuscript_note_posts_save(mc, monkeypatch):
+    mc._update_page("https://example.org", DETAILS_WITH_NOTES)
+    got: list[str] = []
+    monkeypatch.setattr(mc.session, "get", lambda url, **kw: got.append(url) or type(
+        "R", (), {"text": NOTE_POPUP, "raise_for_status": lambda self: None})())
+    posted: list[dict] = []
+    monkeypatch.setattr(mc, "_multipart_submit", lambda url, items, ref: posted.append(dict(items)))
+    monkeypatch.setattr(mc, "_post_manuscript_details", lambda extra: None)
+    mc.add_manuscript_note("Routing", "Send to the previous AE.")
+    assert got[0].endswith("abc-cs?PARAMS=xik_icon")
+    sent = posted[0]
+    assert sent["MANUSCRIPT_NOTE_TITLE"] == "Routing"
+    assert sent["MANUSCRIPT_NOTE"] == "Send to the previous AE."
+    assert sent["XIK_TAGACT"] == "xik_save" and sent["JUST_SAVED_FL"] == "Y"
+    assert sent["NEXT_PAGE"] == "MANUSCRIPT_NOTE_POPUP"
+    assert sent["FILE_TO_UPLOAD"] is None
+    with pytest.raises(RuntimeError):  # the reloaded page does not list it
+        mc.add_manuscript_note("Other", "x")
+
+
+def test_add_manuscript_note_needs_a_manuscript(mc):
+    mc._update_page("https://example.org", QUEUE_PAGE)
+    with pytest.raises(RuntimeError):
+        mc.add_manuscript_note("t", "x")
+    with pytest.raises(ValueError):
+        mc.add_manuscript_note(" ", "x")

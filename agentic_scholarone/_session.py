@@ -3070,6 +3070,82 @@ class ScholarOneSession:
         self.log_action("submit_recommendation" if final else "draft_recommendation",
                         recommendation=recommendation)
 
+    # ------------------------------------------------------------------
+    # Manuscript notes (the "Notes" section of the manuscript details page)
+    # ------------------------------------------------------------------
+
+    _NOTE_POPUP_RE = re.compile(
+        r"popWindow\('([^']+)',\s*'note_details'[^>]*>\s*<img[^>]*src=['\"]?[^'\" >]*add",
+        re.I)
+
+    @staticmethod
+    def _parse_manuscript_notes(html: str) -> list[dict[str, str]]:
+        """Rows of the Notes table: ``title``, ``text``, ``updated_by``, ``updated_on``.
+
+        The note text is only in the title link's tooltip, ``"<title>:&nbsp; <text>"``.
+        """
+        soup = BeautifulSoup(html, "html.parser")
+        header = soup.find(lambda t: t.name == "td" and t.get_text(strip=True) == "Note Title")
+        table = header.find_parent("table") if isinstance(header, Tag) else None
+        if not isinstance(table, Tag):
+            return []
+        notes = []
+        for tr in table.find_all("tr"):
+            tds = tr.find_all("td", recursive=False)
+            cells = [td.get_text(" ", strip=True) for td in tds]
+            if len(cells) >= 3 and cells[0] and cells[0] != "Note Title":
+                link = tds[0].find("a")
+                tip = str(link.get("title", "")) if isinstance(link, Tag) else ""
+                head = cells[0] + ":"
+                text = tip[len(head):].strip() if tip.startswith(head) else ""
+                notes.append({"title": cells[0], "text": text,
+                              "updated_by": cells[1], "updated_on": cells[2]})
+        return notes
+
+    def manuscript_notes(self) -> list[dict[str, str]]:
+        """The notes on the current manuscript details page (title, author, date).
+
+        Notes are internal to the editorial office: authors and reviewers never
+        see them. Navigate to the manuscript first.
+        """
+        return self._parse_manuscript_notes(self.current_html)
+
+    def add_manuscript_note(self, title: str, text: str) -> None:
+        """Add a note to the current manuscript, as the "Add a Note" popup's Save does.
+
+        Navigate to the manuscript first. Writes to the journal (the note is
+        visible to the editorial office), so it is a deliberate call, never
+        part of a read. Raises when the page has no Add-a-Note link or the
+        note does not show up in the Notes table afterwards.
+        """
+        if not title.strip():
+            raise ValueError("a note needs a title")
+        m = self._NOTE_POPUP_RE.search(self.current_html)
+        if not m:
+            raise RuntimeError("No 'Add a Note' link on the current page: navigate to a manuscript first.")
+        details_url, details_html = self.current_url, self.current_html
+        popup_url = urljoin(BASE_URL + "/", m.group(1))
+        r = self.session.get(popup_url, headers={"Referer": details_url})
+        r.raise_for_status()
+        if "MANUSCRIPT_NOTE_TITLE" not in r.text:
+            raise RuntimeError("The note popup has no title field.")
+        # Save runs `JUST_SAVED_FL='Y'; setDataAndNextPage('XIK_TAGACT', <token>,
+        # 'MANUSCRIPT_NOTE_POPUP')`; the token is already the hidden XIK_TAGACT.
+        items = self._browser_form_items(r.text, {
+            "MANUSCRIPT_NOTE_TITLE": title,
+            "MANUSCRIPT_NOTE": text,
+            "JUST_SAVED_FL": "Y",
+            "NEXT_PAGE": "MANUSCRIPT_NOTE_POPUP",
+            "PAGE_LOADED_FLAG": "Y",
+        })
+        self._multipart_submit(self.journal_url, items, popup_url)
+        self.log_action("add_manuscript_note", title=title)
+        # The details page lists the new note only once reloaded.
+        self._update_page(details_url, details_html)
+        self._post_manuscript_details({})
+        if not any(n["title"] == title for n in self.manuscript_notes()):
+            raise RuntimeError(f"Note {title!r} not found in the Notes table after saving.")
+
     def current_decision_letters(self) -> list[dict[str, str]]:
         """Return decision-letter popup text from the current manuscript page.
 
@@ -3158,6 +3234,8 @@ invite <ms_id> <email|name>  search by email or "First Last" and send invitation
 abstract <ms_id>             show abstract for any accessible manuscript
 download <ms_id>             download proof PDF for any accessible manuscript
 reviews <ms_id>              download all reviews of a manuscript to one txt file
+notes <ms_id>                show the internal notes of a manuscript
+note <ms_id> <title> | <text>  add an internal note (editorial office only)
 log [n|ms_id]                show the last n logged state-changing actions
 login                        (re)authenticate
 quit / exit / q              exit
@@ -3454,6 +3532,20 @@ def run_repl(mc: ScholarOneSession,
             ms_id_arg = arg.strip()
             print(f"Searching for {ms_id_arg} in all accessible queues …")
             mc.download_reviews_txt(ms_id_arg)
+
+        elif cmd in ("notes", "note"):
+            ms_id_arg, _, rest = arg.strip().partition(" ")
+            if not ms_id_arg or (cmd == "note" and "|" not in rest):
+                print("Usage: notes <ms_id>  |  note <ms_id> <title> | <text>")
+                continue
+            if not mc.navigate_to_any_manuscript(ms_id_arg):
+                print(f"Could not navigate to {ms_id_arg}.")
+                continue
+            if cmd == "note":
+                title, _, text = rest.partition("|")
+                mc.add_manuscript_note(title.strip(), text.strip())
+            for n in mc.manuscript_notes():
+                print(f"{n['updated_on']}  {n['updated_by']}\n  {n['title']}: {n['text']}")
 
         elif cmd == "log":
             limit = int(arg) if arg.strip().isdigit() else 20
