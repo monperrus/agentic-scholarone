@@ -123,6 +123,31 @@ RECOMMENDATION_PAGE = """
 """
 
 
+SAVED_RECOMMENDATION_PAGE = (RECOMMENDATION_PAGE
+    .replace('value="xik_rej" class', 'value="xik_rej" checked class')
+    .replace('value="70">', 'value="70" checked>')
+    .replace('<textarea name="T42_REVIEWER_COMMENTS_TO_AUTHOR"></textarea>',
+             '<TEXTAREA name="T42_REVIEWER_COMMENTS_TO_AUTHOR">\r\nDear Authors\r\n</TEXTAREA>'))
+
+
+def test_saved_recommendation(mc):
+    mc._update_page("https://example.org", SAVED_RECOMMENDATION_PAGE)
+    assert mc.saved_recommendation() == {"recommendation": "Reject", "comments_to_author": "Dear Authors",
+                                         "comments_to_editor": "", "answers": ["Regular Paper"]}
+    mc._update_page("https://example.org", RECOMMENDATION_PAGE)
+    assert mc.saved_recommendation()["recommendation"] == ""
+
+
+def test_final_refuses_a_different_draft(mc, monkeypatch):
+    mc._update_page("https://example.org", SAVED_RECOMMENDATION_PAGE)
+    monkeypatch.setattr(mc, "_multipart_submit", lambda *a: pytest.fail("posted"))
+    for rec, letter, answers in (("Accept", "Dear Authors", ()),
+                                 ("Reject", "Dear Authors, edited", ()),
+                                 ("Reject", "Dear Authors", ("Does not apply",))):
+        with pytest.raises(RuntimeError, match="refusing"):
+            mc.submit_recommendation(rec, letter, answers=answers, final=True)
+
+
 def test_recommendation_form(mc):
     mc._update_page("https://example.org", RECOMMENDATION_PAGE)
     form = mc.recommendation_form()
@@ -145,6 +170,9 @@ def test_submit_recommendation_draft_and_final(mc, monkeypatch):
     assert draft["CUSTOM_FIELD_RESPONSE_ID9"] == "91" and draft["CF_ID_DIRTY_FL_9"] == "Y"
     assert draft["T42_TASK_COMPLETED_FL"] == ""
     assert draft["NEXT_PAGE"] == "ASSOCIATE_EDITOR_MANUSCRIPT_DETAILS"
+    with pytest.raises(RuntimeError, match="refusing"):  # nothing saved on this page
+        mc.submit_recommendation("Reject", "Dear Authors", final=True)
+    mc._update_page("https://example.org", SAVED_RECOMMENDATION_PAGE)
     mc.submit_recommendation("Reject", "Dear Authors", final=True)
     assert posted[-1]["T42_TASK_COMPLETED_FL"] == "Y"
     with pytest.raises(ValueError):

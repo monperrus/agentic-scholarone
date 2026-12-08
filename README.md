@@ -123,11 +123,14 @@ mc.set_reviews_required(0)                       # ends Select Reviewers, opens 
 mc.navigate_to_task("ABC-2026-04-0342")          # through the queue row: the form saves only then
 print(mc.recommendation_form()["options"])       # {"Accept": …, "Reject": …, …}
 mc.submit_recommendation("Reject", letter, answers=("Regular Paper",))   # saved as a draft
-mc.submit_recommendation("Reject", letter, final=True)   # outward-facing: goes to the editor
+mc.navigate_to_task("ABC-2026-04-0342")          # reopen: shows what the server stored
+print(mc.saved_recommendation())                 # {recommendation, comments_to_author, …, answers}
+mc.submit_recommendation("Reject", letter, answers=("Regular Paper",), final=True)   # outward-facing
 ```
 
-Read the draft back (reopen with `navigate_to_task`) before `final=True`: the server answers
-a form it did not store with an ordinary page.
+The server answers a form it did not store with an ordinary page, so `final=True` checks the
+page first: it refuses (`RuntimeError`) unless the page shows a saved draft with the same
+recommendation, comments and answers.
 
 Every state-changing action is appended to `mc_actions.jsonl` in the state directory
 (`MC_STATE_DIR`, default `~/.local/state/agentic-scholarone`); `mc.worklog.entries()` reads it back.

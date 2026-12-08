@@ -3012,6 +3012,41 @@ class ScholarOneSession:
                 questions[label] = (name_m.group(1), value_m.group(1))
         return {"task": task_m.group(1), "options": options, "questions": questions}
 
+    def saved_recommendation(self) -> dict[str, Any]:
+        """The recommendation as the server stored it, read from the current task page.
+
+        Reopen the page with ``navigate_to_task`` after a draft: the server
+        answers a post it did not store with an ordinary page, so this read-back
+        is the only proof that a draft exists. Returns ``{"recommendation":
+        label or "", "comments_to_author": str, "comments_to_editor": str,
+        "answers": [labels of the checked questions]}``; all empty when the page
+        holds no recommendation form.
+        """
+        form = self.recommendation_form()
+        task = form["task"]
+        saved: dict[str, Any] = {"recommendation": "", "comments_to_author": "",
+                                 "comments_to_editor": "", "answers": []}
+        if not task:
+            return saved
+        soup = BeautifulSoup(self.current_html, "html.parser")
+        checked = {(str(el.get("name", "")), str(el.get("value", "")))
+                   for el in soup.find_all("input")
+                   if str(el.get("type", "")).lower() == "radio" and el.has_attr("checked")}
+        rec_name = f"T{task}_XIK_TASK_REC_DEC_ID"
+        saved["recommendation"] = next(
+            (label for label, value in form["options"].items() if (rec_name, value) in checked), "")
+        saved["answers"] = [label for label, pair in form["questions"].items() if pair in checked]
+        for key, suffix in (("comments_to_author", "REVIEWER_COMMENTS_TO_AUTHOR"),
+                           ("comments_to_editor", "REVIEWER_COMMENTS_TO_EDITOR")):
+            area = soup.find("textarea", attrs={"name": f"T{task}_{suffix}"})
+            if isinstance(area, Tag):
+                saved[key] = self._normalize_letter(area.get_text())
+        return saved
+
+    @staticmethod
+    def _normalize_letter(text: str) -> str:
+        return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
     def submit_recommendation(
         self,
         recommendation: str,
@@ -3030,7 +3065,10 @@ class ScholarOneSession:
         ``recommendation_form()`` gives them, matched on their start (e.g.
         ``"Reject"``, ``"Regular Paper"``). With ``final=False`` (the default)
         the form is only saved as a draft; ``final=True`` submits it, which
-        sends the recommendation to the editor: outward-facing.
+        sends the recommendation to the editor: outward-facing. It is refused
+        (``RuntimeError``) unless the current page shows a saved draft with the
+        same recommendation, comments and answers, as ``saved_recommendation()``
+        reads it: draft, reopen with ``navigate_to_task``, then submit.
         """
         form = self.recommendation_form()
         task = form["task"]
@@ -3053,6 +3091,25 @@ class ScholarOneSession:
             extra[name] = value
             extra[f"CF_ID_DIRTY_FL_{name.removeprefix('CUSTOM_FIELD_RESPONSE_ID')}"] = "Y"
         if final:
+            # Submitting is outward-facing and cannot be undone: only a draft the
+            # server stored, read back from this page, may be submitted.
+            saved = self.saved_recommendation()
+            wanted_rec = [k for k in form["options"] if form["options"][k] == extra[f"T{task}_XIK_TASK_REC_DEC_ID"]]
+            problems = []
+            if [saved["recommendation"]] != wanted_rec:
+                problems.append(f"saved recommendation is {saved['recommendation']!r}, not {wanted_rec[0]!r}")
+            if saved["comments_to_author"] != self._normalize_letter(comments_to_author):
+                problems.append("saved comments to the author differ from the letter")
+            if saved["comments_to_editor"] != self._normalize_letter(comments_to_editor):
+                problems.append("saved comments to the editor differ")
+            for answer in answers:
+                if not any(a == answer or a.startswith(answer) for a in saved["answers"]):
+                    problems.append(f"answer {answer!r} is not saved")
+            if problems:
+                raise RuntimeError(
+                    "refusing to submit: no matching saved draft on this page ("
+                    + "; ".join(problems)
+                    + "). Save the draft (final=False), reopen with navigate_to_task, then submit.")
             # What the page's Submit handler sets for a recommendation.
             extra.update({
                 f"T{task}_TASK_COMPLETED_FL": "Y",
