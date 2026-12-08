@@ -2027,7 +2027,8 @@ class ScholarOneSession:
     def _person_name_key(cls, label: str) -> str:
         """Surname + first initial, ignoring honorifics and middle initials."""
         parts = [p for p in re.split(r"[\s,]+", label.strip()) if p]
-        words = [w for w in parts if w.strip(".").lower() not in cls._NAME_TITLES]
+        # Letters only, so dotted titles match too ("Ph.D." is "phd").
+        words = [w for w in parts if re.sub(r"[^a-z]", "", w.lower()) not in cls._NAME_TITLES]
         if not words:
             return ""
         if "," in label:

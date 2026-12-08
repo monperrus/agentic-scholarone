@@ -316,3 +316,12 @@ def test_reviews_required(mc):
     assert mc.reviews_required() == 0
     mc._update_page("https://example.org", QUEUE_PAGE)
     assert mc.reviews_required() is None
+
+
+@pytest.mark.parametrize("search_label, row_label", [
+    ("Saab Ph.D., Samer S.", "Saab, Samer"),
+    ("Botacin PhD, Marcus F.", "Botacin, Marcus"),
+    ("Bogomolov bachelor, Egor", "Bogomolov, Egor"),
+])
+def test_person_name_key_ignores_degrees(search_label, row_label):
+    assert ScholarOneSession._person_name_key(search_label) == ScholarOneSession._person_name_key(row_label)
