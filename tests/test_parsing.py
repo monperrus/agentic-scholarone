@@ -325,3 +325,51 @@ def test_reviews_required(mc):
 ])
 def test_person_name_key_ignores_degrees(search_label, row_label):
     assert ScholarOneSession._person_name_key(search_label) == ScholarOneSession._person_name_key(row_label)
+
+
+def _invite_harness(mc, monkeypatch, pages, action_name="Saab Ph.D., Samer S."):
+    """invite_reviewer over scripted reviewer rows: each post shows the next page."""
+    state = {"i": 0, "mailed": []}
+    monkeypatch.setattr(mc, "_find_candidate_add_action", lambda pid: {
+        "name": action_name, "person_id": "77", "person_xik": "x", "current_document_task_id": "t",
+        "current_document_task_for_reviewer": "t", "reviewer_source_record_id": "",
+        "reviewer_source_type_id": "", "tagact": "a"})
+    monkeypatch.setattr(mc, "selected_reviewer_rows", lambda: pages[min(state["i"], len(pages) - 1)])
+    def post(extra):
+        state["i"] += 1
+    monkeypatch.setattr(mc, "_post_manuscript_details", post)
+    def mail(popup, paragraph):
+        state["mailed"].append(popup)
+        for r in pages[-1]:
+            if r["invite_popup"] == popup:
+                r["status"] = "Invited"
+    monkeypatch.setattr(mc, "_send_reviewer_invitation", mail)
+    return state
+
+
+def row(name, status, popup="", pid=""):
+    return {"name": name, "status": status, "invite_popup": popup, "person_id": pid}
+
+
+def test_invite_finds_the_added_row_under_another_label(mc, monkeypatch):
+    other = row("Doe, Jane", "Invited")
+    saab = row("Saab, S.", "Selected", popup="pop-saab")   # initials only: name key differs
+    state = _invite_harness(mc, monkeypatch, [[other], [other, saab]])
+    assert mc.invite_reviewer("77", "x")["name"] == "Saab, S."
+    assert state["mailed"] == ["pop-saab"]
+
+
+def test_invite_never_mails_another_stuck_reviewer(mc, monkeypatch):
+    stuck = row("Roe, Richard", "Selected", popup="pop-roe")
+    state = _invite_harness(mc, monkeypatch, [[], [stuck]])
+    with pytest.raises(RuntimeError, match="Roe, Richard"):
+        mc.invite_reviewer("77", "x")
+    assert state["mailed"] == []
+
+
+def test_invite_raises_when_the_row_stays_selected(mc, monkeypatch):
+    saab = row("Saab, Samer", "Selected", popup="pop-saab")
+    _invite_harness(mc, monkeypatch, [[], [saab]])
+    monkeypatch.setattr(mc, "_send_reviewer_invitation", lambda popup, paragraph: None)  # mail lost
+    with pytest.raises(RuntimeError, match="not Invited"):
+        mc.invite_reviewer("77", "x")

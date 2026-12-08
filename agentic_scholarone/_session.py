@@ -2141,21 +2141,48 @@ class ScholarOneSession:
             "XIK_REVIEWER_SOURCE_TYPE_ID": action["reviewer_source_type_id"],
             "XIK_TAGACT": action["tagact"],
         }
+        before = {r["name"] for r in self.selected_reviewer_rows()}
         self._post_manuscript_details(extra)
 
         selected = self._find_selected_reviewer(action["name"], action["person_id"])
         if not selected:
-            raise RuntimeError(f"Reviewer {action['name']!r} was not added to the manuscript.")
+            # The manuscript labels people differently from the search results;
+            # a new "Selected" row with the same surname is the reviewer just added.
+            surname = self._person_name_key(action["name"]).split("|")[0]
+            fresh = [r for r in self.selected_reviewer_rows()
+                     if r["name"] not in before and self._is_selected_only(r)
+                     and self._person_name_key(r["name"]).split("|")[0] == surname]
+            if len(fresh) == 1:
+                selected = fresh[0]
+        if not selected:
+            pending = [r["name"] for r in self.selected_reviewer_rows() if self._is_selected_only(r)]
+            raise RuntimeError(
+                f"Reviewer {action['name']!r} not found on the manuscript after adding. "
+                + (f"Rows at 'Selected' (added, nobody mailed): {pending}; send with "
+                   "send_pending_invitation(name)." if pending else "Nothing was added."))
 
+        row_name = selected["name"]
         if selected["invite_popup"]:
             self._send_reviewer_invitation(selected["invite_popup"], paragraph)
         else:
             # The row can come back without its invite link (the page is
             # rebuilt as the reviewer is added), leaving the reviewer merely
             # "Selected" — nothing was mailed.  Refresh and send explicitly.
-            self.send_pending_invitation(action["name"], paragraph)
+            self.send_pending_invitation(row_name, paragraph)
 
-        return {"name": action["name"]}
+        # Nothing is done until the row says Invited: re-read it.
+        self._post_manuscript_details({})
+        after = self._find_selected_reviewer(row_name)
+        if not after or self._is_selected_only(after):
+            raise RuntimeError(
+                f"Reviewer {row_name!r} was added but is not Invited (nobody was mailed); "
+                f"send with send_pending_invitation({row_name!r}).")
+        return {"name": row_name}
+
+    @staticmethod
+    def _is_selected_only(row: dict[str, str]) -> bool:
+        """Added to the manuscript, invitation not mailed."""
+        return " ".join((row.get("status") or "").split()).lower().startswith("selected")
 
     def send_pending_invitation(self, name: str, paragraph: str = "") -> str:
         """Send the invitation of a reviewer stuck at "Selected".

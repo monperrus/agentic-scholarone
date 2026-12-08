@@ -114,6 +114,8 @@ print(result.ok, result.status, result.message)  # result.ambiguous lists severa
 ```
 
 A row reading `Selected` was added but never mailed; `mc.send_pending_invitation(name)` sends it.
+`invite_reviewer` / `invite_by_email` return only once the reviewer's row reads `Invited`; otherwise
+they raise, naming any row left at `Selected`. They never mail a row they did not just add.
 
 Recommendation, e.g. a reject without review:
 
