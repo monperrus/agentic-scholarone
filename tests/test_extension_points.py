@@ -111,3 +111,42 @@ def test_invitation_paragraph_receives_invite_options(monkeypatch) -> None:
 def test_state_dir_default_is_not_the_package() -> None:
     import agentic_scholarone._session as s
     assert not s.STATE_DIR.startswith(os.path.dirname(s.__file__))
+
+
+def _paragraph_that_navigates(monkeypatch, found_again: list[dict]) -> tuple[ScholarOneSession, list]:
+    class Mine(ScholarOneSession):
+        def invitation_paragraph(self, candidate, **opts):
+            self.current_html = "<html>another search</html>"
+            return "PARA"
+
+    mc = Mine("abc-cs")
+    mc.current_html = "<html>results</html>"
+    monkeypatch.setattr(mc, "invite_reviewer", lambda pid, xik, paragraph: (_ for _ in ()).throw(
+        RuntimeError(f"sent:{pid}:{xik}:{paragraph}")))
+    searches: list = []
+
+    def research() -> list[dict]:
+        searches.append(1)
+        return found_again
+    return mc, [research, searches]
+
+
+def test_invite_searches_again_when_the_paragraph_navigated(monkeypatch) -> None:
+    mc, (research, searches) = _paragraph_that_navigates(
+        monkeypatch, [{"name": "Other", "person_id": "2", "xik": "o"},
+                      {"name": "Doe, Jane", "person_id": "1", "xik": "fresh"}])
+    with pytest.raises(RuntimeError, match="sent:1:fresh:PARA"):
+        mc._invite_one("ABC-2026-01-0001", [{"name": "Doe, Jane", "person_id": "1", "xik": "stale"}],
+                       "jane@example.org", research)
+    assert searches == [1]
+
+
+def test_invite_refuses_when_the_reviewer_is_not_found_again(monkeypatch) -> None:
+    mc, (research, _) = _paragraph_that_navigates(monkeypatch, [])
+    with pytest.raises(RuntimeError, match="nothing was sent"):
+        mc._invite_one("ABC-2026-01-0001", [{"name": "Doe, Jane", "person_id": "1", "xik": "x"}],
+                       "jane@example.org", research)
+    mc.current_html = "<html>results</html>"
+    with pytest.raises(RuntimeError, match="nothing was sent"):
+        mc._invite_one("ABC-2026-01-0001", [{"name": "Doe, Jane", "person_id": "1", "xik": "x"}],
+                       "jane@example.org")

@@ -2360,15 +2360,19 @@ class ScholarOneSession:
         """A paragraph inserted in every invitation letter (see `invitation_paragraph_at`), or "".
 
         Empty by default. `opts` are the extra keyword arguments given to
-        `invite_by_email` / `invite_by_name`.
+        `invite_by_email` / `invite_by_name`. It may navigate (e.g. search the
+        person's other accounts): the invitation then re-runs its search.
         """
         return ""
 
     def _invite_one(self, ms_id: str, candidates: list[dict], label: str,
+                    research: Callable[[], list[dict]] | None = None,
                     **paragraph_opts: Any) -> InviteResult:
         """Common tail after a reviewer search: invite if exactly 1 match.
 
         The letter carries `invitation_paragraph(candidate, **paragraph_opts)`.
+        When computing it left the search results, `research()` (navigate back to
+        the manuscript and search again) brings them back before the invitation.
         """
         if not candidates:
             return InviteResult(ok=False, message=f"No reviewer found for {label!r}.")
@@ -2410,7 +2414,16 @@ class ScholarOneSession:
         person_id, xik = candidates[0]["person_id"], candidates[0]["xik"]
         chosen_name = candidates[0].get("name", label)
         chosen_email = label if "@" in label else candidates[0].get("email", "")
+        results_page = self.current_html
         paragraph = self.invitation_paragraph(candidates[0], **paragraph_opts)
+        if self.current_html != results_page:
+            again = [c for c in (research() if research else []) if c.get("person_id") == person_id]
+            if len(again) != 1:
+                raise RuntimeError(
+                    f"The invitation paragraph left the search results for {label!r} and "
+                    f"{'no' if research else 'there is no'} new search found the reviewer again: "
+                    "nothing was sent.")
+            xik = again[0]["xik"]
         try:
             invite_info = self.invite_reviewer(person_id, xik, paragraph)
         except Exception as exc:
@@ -2449,14 +2462,20 @@ class ScholarOneSession:
         if not self.navigate_to_reviewer_tab(ms_id):
             return InviteResult(ok=False, message=f"Could not navigate to {ms_id}.")
         candidates = self.search_reviewer_by_email(email)
-        return self._invite_one(ms_id, candidates, email, **paragraph_opts)
+
+        def research() -> list[dict]:
+            return self.search_reviewer_by_email(email) if self.navigate_to_reviewer_tab(ms_id) else []
+        return self._invite_one(ms_id, candidates, email, research, **paragraph_opts)
 
     def invite_by_name(self, ms_id: str, name: str, **paragraph_opts: Any) -> InviteResult:
         """Full flow: navigate to manuscript, search by name, invite if exactly 1 match."""
         if not self.navigate_to_reviewer_tab(ms_id):
             return InviteResult(ok=False, message=f"Could not navigate to {ms_id}.")
         candidates = self.search_reviewer_by_name(name)
-        return self._invite_one(ms_id, candidates, name, **paragraph_opts)
+
+        def research() -> list[dict]:
+            return self.search_reviewer_by_name(name) if self.navigate_to_reviewer_tab(ms_id) else []
+        return self._invite_one(ms_id, candidates, name, research, **paragraph_opts)
 
     def title_for_manuscript(self, ms_id: str) -> str:
         """
